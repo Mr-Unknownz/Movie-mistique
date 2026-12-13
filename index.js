@@ -9,6 +9,14 @@ import axios from 'axios';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+// ==========================================
+// PATH SETUP (ESM)
+// ==========================================
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const WEB_UI_PATH = path.join(__dirname, 'public', 'index.html');
 
 // ==========================================
 // MOVIE MISTIQUE CONFIGURATION
@@ -78,7 +86,6 @@ function logSessionBackupToken() {
         if (!fs.existsSync(credsPath)) return;
 
         const raw = fs.readFileSync(credsPath, 'utf8');
-        // Validate via BufferJSON round-trip before encoding
         const parsed = JSON.parse(raw, BufferJSON.reviver);
         const normalized = JSON.stringify(parsed, BufferJSON.replacer);
         const base64Session = Buffer.from(normalized, 'utf8').toString('base64');
@@ -305,157 +312,31 @@ async function startMovieMistique() {
 }
 
 // ==========================================
-// 2. WEB PAIR SITE (HTML + API)
+// 2. WEB PAIR SERVER (SERVES public/index.html)
 // ==========================================
-const HTML_PAGE = `<!DOCTYPE html>
-<html lang="si">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Movie Mistique — WhatsApp Pair</title>
-    <style>
-        * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        body {
-            margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-            background: radial-gradient(circle at top, #1e1b4b, #090d16); color: #fff; padding: 20px;
-        }
-        .card {
-            background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12);
-            backdrop-filter: blur(14px); border-radius: 20px; padding: 32px 26px; width: 100%; max-width: 400px;
-            text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.6);
-        }
-        h1 { margin: 0 0 6px; font-size: 26px; color: #38bdf8; }
-        .sub { font-size: 13px; color: #94a3b8; margin-bottom: 24px; }
-        .badge {
-            display: inline-block; padding: 5px 12px; border-radius: 99px; font-size: 12px;
-            margin-bottom: 20px; font-weight: 600;
-        }
-        .online { background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid #22c55e; }
-        .offline { background: rgba(250, 204, 21, 0.15); color: #facc15; border: 1px solid #eab308; }
-        input {
-            width: 100%; padding: 14px; border-radius: 12px; border: 1px solid #334155;
-            background: #0f172a; color: #fff; font-size: 16px; text-align: center; outline: none;
-            margin-bottom: 14px; letter-spacing: 1px;
-        }
-        input:focus { border-color: #38bdf8; }
-        button {
-            width: 100%; padding: 14px; border-radius: 12px; border: none; font-size: 15px;
-            font-weight: 700; cursor: pointer; background: linear-gradient(135deg, #0284c7, #6366f1);
-            color: white; transition: 0.2s;
-        }
-        button:hover { opacity: 0.92; transform: translateY(-1px); }
-        button:disabled { opacity: 0.5; cursor: not-allowed; }
-        .code-box {
-            margin-top: 22px; padding: 16px; border-radius: 14px; background: #0f172a;
-            border: 1px dashed #38bdf8; display: none;
-        }
-        .code-text { font-size: 28px; font-weight: 800; letter-spacing: 4px; color: #38bdf8; margin: 6px 0; }
-        .copy-btn {
-            margin-top: 10px; padding: 8px 16px; font-size: 13px; width: auto;
-            background: #1e293b; border: 1px solid #475569;
-        }
-        .msg { margin-top: 14px; font-size: 13px; color: #f87171; }
-        .footer { margin-top: 26px; font-size: 12px; color: #64748b; }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>🎬 Movie Mistique</h1>
-        <div class="sub">WhatsApp Bot Pairing Portal</div>
-        <div id="statusBadge" class="badge offline">Checking status...</div>
-
-        <input type="text" id="phone" placeholder="94771234567" />
-        <button id="pairBtn" onclick="getPairCode()">Get Pair Code</button>
-
-        <div id="msg" class="msg"></div>
-
-        <div class="code-box" id="codeBox">
-            <div style="font-size:12px; color:#94a3b8;">ඔබේ WhatsApp Pair Code එක:</div>
-            <div class="code-text" id="pairCode">XXXX-XXXX</div>
-            <button class="copy-btn" onclick="copyCode()">📋 Copy Code</button>
-            <div style="font-size:11px; color:#94a3b8; margin-top:10px;">
-                WhatsApp → Linked Devices → Link with phone number instead ගිහින් මේ Code එක ගහන්න.
-            </div>
-        </div>
-
-        <div class="footer">Developed by <b>Bhashana Sandesh</b></div>
-    </div>
-
-    <script>
-        async function checkStatus() {
-            try {
-                const res = await fetch('/status');
-                const data = await res.json();
-                const badge = document.getElementById('statusBadge');
-                if (data.connected) {
-                    badge.className = 'badge online';
-                    badge.innerText = '✅ Bot Already Connected';
-                } else {
-                    badge.className = 'badge offline';
-                    badge.innerText = '⚡ Ready to Pair';
-                }
-            } catch (e) {}
-        }
-        checkStatus();
-        setInterval(checkStatus, 4000);
-
-        async function getPairCode() {
-            const phone = document.getElementById('phone').value.trim();
-            const btn = document.getElementById('pairBtn');
-            const msg = document.getElementById('msg');
-            const codeBox = document.getElementById('codeBox');
-
-            msg.innerText = '';
-            codeBox.style.display = 'none';
-
-            if (!phone) {
-                msg.innerText = 'කරුණාකර Country Code එක සමඟ අංකය ඇතුළත් කරන්න (උදා: 94771234567)';
-                return;
-            }
-
-            btn.disabled = true;
-            btn.innerText = 'Generating Code...';
-
-            try {
-                const res = await fetch('/pair?number=' + encodeURIComponent(phone));
-                const data = await res.json();
-
-                if (data.code) {
-                    document.getElementById('pairCode').innerText = data.code;
-                    codeBox.style.display = 'block';
-                } else {
-                    msg.innerText = data.error || 'දෝෂයක් ඇති විය.';
-                }
-            } catch (err) {
-                msg.innerText = 'Server එක සමඟ සම්බන්ධ වීමට නොහැකි විය.';
-            } finally {
-                btn.disabled = false;
-                btn.innerText = 'Get Pair Code';
-            }
-        }
-
-        function copyCode() {
-            const code = document.getElementById('pairCode').innerText.replace('-', '');
-            navigator.clipboard.writeText(code);
-            alert('Pair Code Copied: ' + code);
-        }
-    </script>
-</body>
-</html>`;
-
 http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url, `http://${req.headers.host}`);
 
-    if (reqUrl.pathname === '/') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end(HTML_PAGE);
+    // Serve external public/index.html
+    if (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html') {
+        try {
+            const html = await fs.promises.readFile(WEB_UI_PATH, 'utf8');
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end(html);
+        } catch (err) {
+            console.error('Error loading public/index.html:', err.message);
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            return res.end('Failed to load public/index.html');
+        }
     }
 
+    // Connection Status API
     if (reqUrl.pathname === '/status') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ connected: isConnected }));
     }
 
+    // Pair Code Generator API
     if (reqUrl.pathname === '/pair') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
 

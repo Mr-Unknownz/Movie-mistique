@@ -1,0 +1,15 @@
+{
+  "name": "movie-mistique",
+  "version": "1.0.0",
+  "description": "Movie Mistique WhatsApp Bot with Web Pair Site by Bhashana Sandesh",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "latest",
+    "axios": "^1.6.0",
+    "pino": "^8.19.0"
+  }
+}

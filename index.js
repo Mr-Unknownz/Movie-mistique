@@ -1,12 +1,14 @@
 import makeWASocket, {
     useMultiFileAuthState,
     DisconnectReason,
-    fetchLatestBaileysVersion
+    fetchLatestBaileysVersion,
+    BufferJSON
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import axios from 'axios';
 import http from 'http';
 import fs from 'fs';
+import path from 'path';
 
 // ==========================================
 // MOVIE MISTIQUE CONFIGURATION
@@ -15,9 +17,19 @@ const BOT_NAME = "🎬 Movie Mistique";
 const OWNER_NAME = "Bhashana Sandesh";
 const PREFIX = ".";
 const PORT = process.env.PORT || 3000;
+const AUTH_DIR = process.env.AUTH_DIR || 'auth_info_baileys';
+const SESSION_DATA_ENV = process.env.SESSION_DATA || "";
+
+// Cooldown settings (milliseconds)
+const GENERAL_COOLDOWN_MS = 4000;   // 4s for .menu, .list, .owner
+const DOWNLOAD_COOLDOWN_MS = 25000; // 25s for .movie, .dl
 
 let activeSock = null;
 let isConnected = false;
+
+// Cooldown & active job tracking maps
+const lastCommandAt = new Map();
+const activeDownloads = new Set();
 
 // Public Domain / Sample Movie Database
 const MOVIE_DATABASE = {
@@ -42,10 +54,70 @@ const MOVIE_DATABASE = {
 };
 
 // ==========================================
+// SESSION RESTORE & EXPORT HELPERS
+// ==========================================
+function restoreSessionFromEnv() {
+    if (!SESSION_DATA_ENV.trim()) return;
+
+    try {
+        const decodedJson = Buffer.from(SESSION_DATA_ENV.trim(), 'base64').toString('utf8');
+        const parsedCreds = JSON.parse(decodedJson, BufferJSON.reviver);
+
+        fs.mkdirSync(AUTH_DIR, { recursive: true });
+        const credsPath = path.join(AUTH_DIR, 'creds.json');
+        fs.writeFileSync(credsPath, JSON.stringify(parsedCreds, BufferJSON.replacer, 2));
+        console.log(`🔐 Restored session credentials into ${credsPath}`);
+    } catch (err) {
+        console.error("⚠️ Failed to restore SESSION_DATA from env:", err.message);
+    }
+}
+
+function logSessionBackupToken() {
+    try {
+        const credsPath = path.join(AUTH_DIR, 'creds.json');
+        if (!fs.existsSync(credsPath)) return;
+
+        const raw = fs.readFileSync(credsPath, 'utf8');
+        // Validate via BufferJSON round-trip before encoding
+        const parsed = JSON.parse(raw, BufferJSON.reviver);
+        const normalized = JSON.stringify(parsed, BufferJSON.replacer);
+        const base64Session = Buffer.from(normalized, 'utf8').toString('base64');
+
+        console.log("\n================= SESSION_DATA BACKUP =================");
+        console.log("Restart වලදී Session එක රැකගන්න මේ අගය Environment Variable 'SESSION_DATA' ලෙස සේව් කරන්න:");
+        console.log(base64Session);
+        console.log("=========================================================\n");
+    } catch (err) {
+        console.error("⚠️ Could not generate session backup string:", err.message);
+    }
+}
+
+// ==========================================
+// COOLDOWN HELPER
+// ==========================================
+function checkCooldown(senderId, isDownloadCmd) {
+    const now = Date.now();
+    const key = `${senderId}:${isDownloadCmd ? 'dl' : 'gen'}`;
+    const cooldownMs = isDownloadCmd ? DOWNLOAD_COOLDOWN_MS : GENERAL_COOLDOWN_MS;
+    const prev = lastCommandAt.get(key) || 0;
+    const elapsed = now - prev;
+
+    if (elapsed < cooldownMs) {
+        const remainingSec = Math.ceil((cooldownMs - elapsed) / 1000);
+        return remainingSec;
+    }
+
+    lastCommandAt.set(key, now);
+    return 0;
+}
+
+// ==========================================
 // 1. WHATSAPP BOT ENGINE
 // ==========================================
 async function startMovieMistique() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+    restoreSessionFromEnv();
+
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
     const sock = makeWASocket({
@@ -65,11 +137,10 @@ async function startMovieMistique() {
             isConnected = false;
             const statusCode = lastDisconnect?.error?.output?.statusCode;
             const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-            console.log('Connection closed. Reconnecting:', shouldReconnect);
+            console.log('Connection closed. Status:', statusCode, '| Reconnect:', shouldReconnect);
 
             if (statusCode === DisconnectReason.loggedOut) {
-                // Logged out වුණොත් පරණ session මකලා අලුතෙන් pair වෙන්න සූදානම් කිරීම
-                fs.rmSync('auth_info_baileys', { recursive: true, force: true });
+                fs.rmSync(AUTH_DIR, { recursive: true, force: true });
                 startMovieMistique();
             } else if (shouldReconnect) {
                 startMovieMistique();
@@ -77,6 +148,7 @@ async function startMovieMistique() {
         } else if (connection === 'open') {
             isConnected = true;
             console.log(`\n✅ ${BOT_NAME} සාර්ථකව Connect විය! | Owner: ${OWNER_NAME}\n`);
+            logSessionBackupToken();
         }
     });
 
@@ -88,6 +160,7 @@ async function startMovieMistique() {
         if (!msg.message || msg.key.fromMe) return;
 
         const remoteJid = msg.key.remoteJid;
+        const senderId = msg.key.participant || remoteJid;
         const pushName = msg.pushName || "Friend";
 
         const text = msg.message.conversation ||
@@ -97,6 +170,15 @@ async function startMovieMistique() {
 
         const args = text.slice(PREFIX.length).trim().split(/ +/);
         const command = args.shift().toLowerCase();
+
+        const isDownloadCmd = (command === 'movie' || command === 'dl');
+        const waitSec = checkCooldown(senderId, isDownloadCmd);
+
+        if (waitSec > 0) {
+            return await sock.sendMessage(remoteJid, {
+                text: `⏳ *Cooldown:* කරුණාකර තත්පර *${waitSec}කින්* නැවත උත්සාහ කරන්න.`
+            }, { quoted: msg });
+        }
 
         // .menu
         if (command === 'menu' || command === 'help') {
@@ -114,6 +196,7 @@ async function startMovieMistique() {
 ┠ 🔗 *.dl <Direct MP4 URL>* - Link එකෙන් බාගැනීමට
 ┠ 👑 *.owner* - නිර්මාතෘ විස්තර
 
+⏱️ *Anti-Spam Cooldown:* ${GENERAL_COOLDOWN_MS / 1000}s (General) / ${DOWNLOAD_COOLDOWN_MS / 1000}s (Downloads)
 ──────────────────────
 👨‍💻 *Created by:* ${OWNER_NAME}
 `;
@@ -148,7 +231,15 @@ async function startMovieMistique() {
                 }, { quoted: msg });
             }
 
+            if (activeDownloads.has(senderId)) {
+                return await sock.sendMessage(remoteJid, {
+                    text: `⚠️ ඔබේ පෙර Download ඉල්ලීම තවම ක්‍රියාත්මක වෙමින් පවතී. අවසන් වන තුරු රැඳී සිටින්න.`
+                }, { quoted: msg });
+            }
+
+            activeDownloads.add(senderId);
             const movie = MOVIE_DATABASE[key];
+
             await sock.sendMessage(remoteJid, {
                 text: `⏳ *${movie.title}* යවමින් පවතී...`
             }, { quoted: msg });
@@ -165,6 +256,8 @@ async function startMovieMistique() {
                 await sock.sendMessage(remoteJid, {
                     text: `⚠️ File එක යැවීමේදී දෝෂයක් ඇති විය.`
                 }, { quoted: msg });
+            } finally {
+                activeDownloads.delete(senderId);
             }
         }
 
@@ -173,10 +266,17 @@ async function startMovieMistique() {
             const url = args[0];
             if (!url || !url.startsWith('http')) {
                 return await sock.sendMessage(remoteJid, {
-                    text: `❌ Direct MP4 URL එකක් ලබා දෙන්න.\nඋදා: *.dl https://example.com/sample.mp4*`
+                    text: `❌ Direct MP4 URL එකක් ලබා දෙන්න. උදා: *.dl https://example.com/sample.mp4*`
                 }, { quoted: msg });
             }
 
+            if (activeDownloads.has(senderId)) {
+                return await sock.sendMessage(remoteJid, {
+                    text: `⚠️ ඔබේ පෙර Download ඉල්ලීම තවම ක්‍රියාත්මක වෙමින් පවතී. අවසන් වන තුරු රැඳී සිටින්න.`
+                }, { quoted: msg });
+            }
+
+            activeDownloads.add(senderId);
             await sock.sendMessage(remoteJid, {
                 text: `📥 Download කරමින් පවතී...`
             }, { quoted: msg });
@@ -197,6 +297,8 @@ async function startMovieMistique() {
                 await sock.sendMessage(remoteJid, {
                     text: `❌ Link එකෙන් වීඩියෝව ලබාගත නොහැක.`
                 }, { quoted: msg });
+            } finally {
+                activeDownloads.delete(senderId);
             }
         }
     });
@@ -344,19 +446,16 @@ const HTML_PAGE = `<!DOCTYPE html>
 http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url, `http://${req.headers.host}`);
 
-    // Main Web UI
     if (reqUrl.pathname === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(HTML_PAGE);
     }
 
-    // Connection Status API
     if (reqUrl.pathname === '/status') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ connected: isConnected }));
     }
 
-    // Pair Code Generator API
     if (reqUrl.pathname === '/pair') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
 
